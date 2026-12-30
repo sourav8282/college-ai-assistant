@@ -1,4 +1,7 @@
+
 from flask import Blueprint, request, jsonify
+from pathlib import Path
+
 from database import query_db, execute_db
 from auth import role_required
 from services.file_service import save_pdf_upload
@@ -10,13 +13,12 @@ teacher_bp = Blueprint('teacher', __name__, url_prefix='/api/teacher')
 @role_required('teacher')
 def submit_announcement():
     """
-    Teacher submits a college announcement draft and optional PDF notice.
-    Submissions are stored with status 'pending' awaiting administrator approval.
+    Teacher submits an announcement draft and optional PDF notice.
+    Submissions remain pending administrator approval.
     """
     current_teacher = request.current_user
     teacher_id = current_teacher['id']
 
-    # Read form data (supports both multipart/form-data and JSON)
     if request.is_json:
         data = request.get_json() or {}
         uploaded_file = None
@@ -33,7 +35,6 @@ def submit_announcement():
     registration_link = data.get('registration_link', '').strip() or None
     course = data.get('course', 'All').strip() or 'All'
 
-    # Validation
     if not title or not description or not category:
         return jsonify({
             'status': 'error',
@@ -41,48 +42,94 @@ def submit_announcement():
         }), 400
 
     if announcement_type not in ('event', 'academic'):
-        announcement_type = 'academic' if category in ('academic', 'exam', 'examination', 'general') else 'event'
+        announcement_type = (
+            'academic'
+            if category in ('academic', 'exam', 'examination', 'general')
+            else 'event'
+        )
 
     saved_doc_path = None
-    original_filename = None
+    saved_doc_id = None
 
-    # Handle optional attached notice PDF
-    if uploaded_file and uploaded_file.filename:
-        try:
-            saved = save_pdf_upload(uploaded_file, subfolder='teacher_notices')
+    try:
+        if uploaded_file and uploaded_file.filename:
+            saved = save_pdf_upload(
+                uploaded_file,
+                subfolder='teacher_notices'
+            )
+
             saved_doc_path = saved['stored_path']
-            original_filename = saved['original_filename']
 
-            # Insert into documents table with pending approval & indexing
-            execute_db(
+            saved_doc_id = execute_db(
                 """
-                INSERT INTO documents (title, original_filename, stored_path, uploaded_by, uploader_role, approval_status, indexing_status)
+                INSERT INTO documents (
+                    title, original_filename, stored_path,
+                    uploaded_by, uploader_role,
+                    approval_status, indexing_status
+                )
                 VALUES (?, ?, ?, ?, 'teacher', 'pending', 'not_indexed')
                 """,
-                (title, original_filename, saved_doc_path, teacher_id)
+                (
+                    title,
+                    saved['original_filename'],
+                    saved_doc_path,
+                    teacher_id
+                )
             )
-        except ValueError as ve:
-            return jsonify({'status': 'error', 'message': str(ve)}), 400
-        except Exception as e:
-            return jsonify({'status': 'error', 'message': f"Failed to upload PDF: {str(e)}"}), 500
 
-    # Insert into teacher_submissions
-    submission_id = execute_db(
-        """
-        INSERT INTO teacher_submissions (
-            teacher_id, title, description, category, announcement_type, event_date,
-            deadline, registration_link, course, document_path, submission_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-        """,
-        (
-            teacher_id, title, description, category, announcement_type, event_date,
-            deadline, registration_link, course, saved_doc_path
+        submission_id = execute_db(
+            """
+            INSERT INTO teacher_submissions (
+                teacher_id, title, description, category,
+                announcement_type, event_date, deadline,
+                registration_link, course, document_path,
+                submission_status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (
+                teacher_id, title, description, category,
+                announcement_type, event_date, deadline,
+                registration_link, course, saved_doc_path
+            )
         )
-    )
+
+    except ValueError as ve:
+        if saved_doc_path:
+            Path(saved_doc_path).unlink(missing_ok=True)
+
+        return jsonify({
+            'status': 'error',
+            'message': str(ve)
+        }), 400
+
+    except Exception:
+        if saved_doc_id is not None:
+            try:
+                execute_db(
+                    "DELETE FROM documents WHERE id = ?",
+                    (saved_doc_id,)
+                )
+            except Exception as cleanup_error:
+                print(f"Document cleanup failed: {cleanup_error}")
+
+        if saved_doc_path:
+            try:
+                Path(saved_doc_path).unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(f"PDF cleanup failed: {cleanup_error}")
+
+        return jsonify({
+            'status': 'error',
+            'message': 'Announcement submission failed. Please try again.'
+        }), 500
 
     return jsonify({
         'status': 'success',
-        'message': 'Announcement submitted successfully. An administrator will review and approve it before publication.',
+        'message': (
+            'Announcement submitted successfully. '
+            'An administrator will review and approve it before publication.'
+        ),
         'submission_id': submission_id,
         'has_document': bool(saved_doc_path)
     }), 201
@@ -93,7 +140,6 @@ def submit_announcement():
 def get_my_submissions():
     """
     Retrieve all announcements and documents submitted by the authenticated teacher.
-    Includes current approval status and administrator feedback.
     """
     teacher_id = request.current_user['id']
 

@@ -25,6 +25,8 @@ def admin_upload_document():
     if not uploaded_file or not uploaded_file.filename:
         return jsonify({'status': 'error', 'message': 'PDF document file is required.'}), 400
 
+    saved = None
+
     try:
         saved = save_pdf_upload(uploaded_file, subfolder='official_docs')
         approval_status = 'approved' if auto_approve else 'pending'
@@ -45,7 +47,6 @@ def admin_upload_document():
             )
         )
 
-        # Fan out notifications to students for approved academic documents
         if approval_status == 'approved':
             try:
                 from services.notification_service import fanout_document_notifications
@@ -60,11 +61,19 @@ def admin_upload_document():
             'approval_status': approval_status,
             'indexing_status': 'not_indexed'
         }), 201
+
     except ValueError as ve:
         return jsonify({'status': 'error', 'message': str(ve)}), 400
-    except Exception as e:
-        return jsonify({'status': 'error', 'message': f"Upload failed: {str(e)}"}), 500
 
+    except Exception:
+        if saved:
+            from pathlib import Path
+            Path(saved['stored_path']).unlink(missing_ok=True)
+
+        return jsonify({
+            'status': 'error',
+            'message': 'Upload failed. Please try again.'
+        }), 500
 
 @documents_bp.route('', methods=['GET'])
 @token_required

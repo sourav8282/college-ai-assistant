@@ -62,7 +62,7 @@ def query_db(query: str, args=(), one: bool = False):
     Execute a parameterized SQL query and return results as Python dictionaries.
     Guards against SQL injection by enforcing parameter binding.
     """
-    with get_db_connection() as conn:
+    with get_db() as conn:
         cur = conn.cursor()
         cur.execute(query, args)
         rows = cur.fetchall()
@@ -96,7 +96,7 @@ def check_database_status() -> dict:
         }
 
     try:
-        with get_db_connection() as conn:
+        with get_db() as conn:
             cur = conn.cursor()
             # Fetch all table names created by schema.sql
             cur.execute("""
